@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ville 3D des agents</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a cosy life-sim game, warm and playful
+   IDEA: a toy town on a table you can turn around, where your agents live
+   PICTURE: the full-screen 3D town itself
+   COLOUR and TYPE: grass green, warm roofs, white glass panels; Nunito
+   LAYOUT: 3D view fills the window, HUD top, side panel right, idea card bottom */
+:root{color-scheme:light;--ink:#14213D;--soft:#4B5568;--line:#D8DEE8;--blue:#1E3A8A;--red:#B91C1C}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9BD3F5;color:var(--ink);font:15px/1.45 Nunito,system-ui,sans-serif}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#c.drag{cursor:grabbing}
+.glass{background:rgba(255,255,255,.93);border:1px solid rgba(255,255,255,.7);box-shadow:0 8px 28px rgba(15,23,42,.18);border-radius:16px;backdrop-filter:blur(6px)}
+#hud{position:fixed;left:12px;top:12px;right:392px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none}
+#hud>*{pointer-events:auto}
+#brand{padding:8px 14px}#brand b{display:block;font-size:18px;line-height:1.1}#brand span{font-size:12px;color:var(--soft)}
+#clock{padding:10px 14px;font-weight:800;font-size:17px;white-space:nowrap}
+.bar{display:flex;gap:4px;padding:5px;flex-wrap:wrap}
+button{font:inherit;font-weight:800;font-size:13px;min-height:40px;padding:0 13px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;white-space:nowrap}
+.bar button{flex:none}
+button:hover{background:#F1F5F9}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #60A5FA;outline-offset:1px}
+button.on,button.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+button.danger{background:var(--red);border-color:var(--red);color:#fff}
+button.ghostdanger{color:var(--red);border-color:#FCA5A5}
+#panel{position:fixed;top:12px;right:12px;bottom:12px;width:368px;padding:18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+#panel h2{margin:0;font-size:22px;line-height:1.15}
+#panel h3{margin:4px 0 0;font-size:14px}
+.k{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);font-weight:800}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:#EEF2FF;color:#3730A3}
+.row{display:flex;gap:6px;align-items:center}
+.need{font-size:12px}.need .t{display:flex;justify-content:space-between}.need .b{height:8px;border-radius:4px;background:#E2E8F0;margin-top:3px}.need .b i{display:block;height:8px;border-radius:4px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+.pips{display:flex;gap:2px;flex:1}.pips i{flex:1;height:8px;border-radius:2px;background:#E2E8F0}
+.item{font-size:13px;padding:8px 10px;border-radius:10px;background:#F8FAFC;display:flex;gap:8px;align-items:center}
+.item .grow{flex:1}
+input,select{font:inherit;font-size:16px;min-height:42px;padding:0 10px;border-radius:10px;border:1px solid #CBD5E1;background:#fff;width:100%}
+label{font-size:12px;font-weight:800;color:#334155}
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}.log li{font-size:13px;padding:8px 10px;border-radius:10px;background:#F8FAFC;display:flex;gap:10px}.log b{color:var(--soft);flex:none}
+#idea{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);width:min(560px,calc(100% - 420px));padding:14px 16px;display:none;flex-direction:column;gap:8px;border:2px solid var(--blue)}
+#idea.show{display:flex}
+#call{position:fixed;top:92px;left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 420px));padding:14px 16px;display:none;flex-direction:column;gap:8px;border:2px solid #16A34A;animation:callpulse 1.6s ease-in-out infinite}
+#call.show{display:flex}
+@keyframes callpulse{0%,100%{box-shadow:0 10px 30px rgba(22,163,74,.25)}50%{box-shadow:0 10px 40px rgba(22,163,74,.6)}}
+#idea.show+#help{display:none}
+#help{position:fixed;left:12px;bottom:96px;padding:8px 12px;font-size:12px;color:var(--soft)}
+#roster{position:fixed;left:12px;right:392px;bottom:12px;display:flex;gap:6px;padding:6px;overflow-x:auto;scrollbar-width:thin}
+.who{flex:none;display:flex;align-items:center;gap:8px;min-height:62px;padding:6px 12px 6px 8px;text-align:left;border-radius:12px}
+.who i{width:26px;height:26px;border-radius:50%;flex:none;box-shadow:inset 0 -6px 0 rgba(0,0,0,.18)}
+.who span{display:flex;flex-direction:column;line-height:1.15}.who small{font-weight:700;color:var(--soft);font-size:11px}
+.who.on{background:var(--blue);border-color:var(--blue);color:#fff}.who.on small{color:#C7D2FE}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.lab{position:absolute;transform:translate(-50%,-100%);white-space:nowrap;font-size:11px;font-weight:800;padding:2px 7px;border-radius:7px;background:rgba(255,255,255,.92);color:var(--ink);box-shadow:0 2px 6px rgba(0,0,0,.15)}
+.lab small{font-weight:700;color:var(--soft);margin-left:4px}
+.lab.sel{background:var(--blue);color:#fff}.lab.sel small{color:#C7D2FE}
+.lab.bld{background:rgba(17,24,39,.85);color:#fff;font-size:12px}.lab.bld small{color:#CBD5E1}
+.sug{flex-direction:column;align-items:flex-start;min-height:48px;text-align:left;gap:0;line-height:1.1}.sug small{display:block;font-weight:700;color:var(--soft);font-size:11px}
+.lab.sub{background:rgba(30,58,138,.9);color:#fff}.lab.sub small{color:#C7D2FE}
+.lab.pop{background:rgba(2,6,23,.88);color:#fff}.lab.pop small{color:#CBD5E1}
+.lab.idea::after{content:"Idée !";margin-left:6px;background:#FACC15;color:#111;border-radius:5px;padding:0 5px}
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:#14213D}
+#bPanel{position:fixed;top:14px;right:14px;z-index:6;width:42px;min-height:42px;padding:0;font-size:18px;display:none}
+body.nopanel #panel{display:none}
+@media(max-width:820px){
+  #brand span{display:none}#brand b{font-size:15px}#brand{padding:7px 12px}
+  #hud{right:62px;gap:6px}#clock{padding:8px 11px;font-size:15px}
+  .bar{flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none}.bar::-webkit-scrollbar{display:none}
+  #panel{top:auto;left:0;right:0;bottom:0;width:auto;height:60%;border-radius:18px 18px 0 0;padding:14px}
+  #bPanel{display:block}
+  #idea{width:calc(100% - 16px);bottom:calc(60% + 8px)}
+  #call{top:auto;bottom:calc(60% + 8px);width:calc(100% - 16px)}
+  #help{display:none}#roster{display:none}
+  body.nopanel #idea,body.nopanel #call{bottom:84px}
+}
+@media(prefers-reduced-motion:reduce){.lab{transition:none}}
+</style>
+</head>
+<body>
+<div id="loading">Construction de la ville…</div>
+<canvas id="c" aria-label="Ville en 3D où vivent tes agents"></canvas>
+<div id="labels"></div>
+<div id="hud">
+  <div id="brand" class="glass"><b>La ville de tes agents</b><span>17 plugins · 1401 skills · 164 agents · 228 commandes</span></div>
+  <div id="clock" class="glass">10:00</div>
+  <div class="glass bar" role="group" aria-label="Vitesse du temps">
+    <button data-sp="0">Pause</button><button data-sp="1" class="on">×1</button><button data-sp="3">×3</button><button data-sp="10">×10</button>
+  </div>
+  <div class="glass bar">
+    <button id="bAgent">+ Agent</button><button id="bComp">+ Entreprise</button><button id="bCall">📞 Centre d'appels</button><button id="bLog">Journal</button><button id="bAnnu">Annuaire (164)</button><button id="bFollow">Suivre l'agent</button><button id="bCut">Intérieurs : auto</button>
+  </div>
+</div>
+<button id="bPanel" class="glass" aria-label="Afficher ou masquer le panneau">✕</button>
+<aside id="panel" class="glass" aria-live="polite"></aside>
+<div id="idea" class="glass" role="dialog" aria-label="Idée d'Ideo"></div>
+<div id="call" class="glass" role="dialog" aria-label="Appel du centre d'appels"></div>
+<div id="help" class="glass">Glisser : tourner · Clic droit ou Maj + glisser : se déplacer · Molette : zoomer (de près, les murs s'abaissent) · Clic : choisir</div>
+<nav id="roster" class="glass" aria-label="Habitants de la ville"></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="popdata.js"></script>
+<script src="ville.js"></script>
+</body>
+</html>
