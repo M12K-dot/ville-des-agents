@@ -749,6 +749,35 @@ const act = {
       log('ℹ Changement local seulement. Clique « Se connecter au PC » (centre d\'appels) pour agir sur le vrai projet.');
     }
   },
+  loadDetail: (c) => {
+    if (!(S.bridge && S.bridge.state === 'ok' && c.bridgeName)) return;
+    fetch(BRIDGE_URL + '/project/detail?name=' + encodeURIComponent(c.bridgeName), { cache: 'no-store' })
+      .then((r) => r.json()).then((d) => { if (d.ok) { c.detail = d; render(); } else log('⚠ Activité : ' + (d.error || '')); })
+      .catch((e) => log('⚠ Activité indisponible (pont PC ?) : ' + (e.message || e)));
+  },
+  giveTask: (c) => {
+    const inp = $('#taskp'); const t = inp ? inp.value.trim() : '';
+    if (!t) return;
+    if (!(S.bridge && S.bridge.state === 'ok' && c.bridgeName)) { log('ℹ Connecte ton PC (centre d\'appels) pour envoyer une vraie tâche.'); return; }
+    log('↪ Envoi de la tâche à « ' + c.bridgeName + ' »…');
+    fetch(BRIDGE_URL + '/project/task', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: c.bridgeName, task: t }) })
+      .then((r) => r.json()).then((d) => { log(d.ok ? '✅ Tâche ajoutée au projet « ' + d.name + ' » : ' + d.task : '⚠ Tâche refusée : ' + (d.error || '')); if (d.ok) { c.detail = null; act.loadDetail(c); } render(); })
+      .catch((e) => { log('⚠ Tâche non envoyée (pont PC ?) : ' + (e.message || e)); render(); });
+  },
+  procRefresh: () => {
+    if (!(S.bridge && S.bridge.state === 'ok')) return;
+    fetch(BRIDGE_URL + '/proc', { cache: 'no-store' }).then((r) => r.json()).then((d) => { if (d.ok) { S.proc = d.procs; render(); } }).catch(() => {});
+  },
+  procAct: (c, action) => {
+    if (!(S.bridge && S.bridge.state === 'ok')) { log('ℹ Connecte ton PC d\'abord (centre d\'appels).'); return; }
+    log('↪ ' + (action === 'start' ? 'Démarrage' : 'Arrêt') + ' du service « ' + c.name + ' »…');
+    fetch(BRIDGE_URL + '/proc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: c.id, action: action }) })
+      .then((r) => r.json()).then((d) => { log(d.ok ? ('✅ ' + (d.msg || (action === 'start' ? 'Service lancé.' : 'Service arrêté.'))) : '⚠ ' + (d.error || 'échec')); setTimeout(() => act.procRefresh(), action === 'start' ? 3000 : 700); render(); })
+      .catch((e) => { log('⚠ Action impossible (pont PC ?) : ' + (e.message || e)); render(); });
+  },
+  procStart: (c) => act.procAct(c, 'start'),
+  procStop: (c) => act.procAct(c, 'stop'),
+  openSite: (c) => { const p = (S.proc || []).find((x) => x.id === c.id); if (p && p.url) window.open(p.url, '_blank'); },
   dec: (c, i, ok) => { const d = c.dec[i]; if (!d) return; d.status = ok ? 'ok' : 'no'; const pr = c.ceo.n.split(' ')[0]; log('Décision chez ' + c.name + ' : tu as ' + (ok ? 'validé' : 'refusé') + ' « ' + d.t + ' ». ' + pr + ' applique.'); },
   resetAll: () => { if (S.confirm !== 'reset') { S.confirm = 'reset'; return; } try { localStorage.removeItem('ville_save_v1'); localStorage.removeItem('ville_phone'); } catch (x) {} location.reload(); },
   answerCall: () => { S.callAck = needs().filter((n) => n.g === 3).length; S.sel = { kind: 'callcenter' }; log('Tu as répondu au centre d\'appels : il te présente les besoins à trancher.'); },
@@ -761,6 +790,7 @@ const act = {
       S.bridge = { state: 'ok', count: d.projects.length, synced: n, at: stamp() };
       log('✅ Connecté à ton PC : ' + d.projects.length + ' projets lus, ' + n + ' entreprises synchronisées.');
       if (S.save) S.save(); render();
+      act.procRefresh();
     }).catch((e) => { S.bridge = { state: 'error', msg: String(e.message || e) }; log('⚠ Pont PC introuvable. Lance « python ville_bridge.py » sur ton PC.'); render(); });
   },
   callReal: () => {
@@ -842,6 +872,34 @@ const render = () => {
       + '<div style="font-size:13px;color:#4B5568">' + (c.paused ? 'En pause : volets fermés, les employés se détendent.' : (staff.length ? 'Ouverte : l\'équipe y travaille de 9 h à 17 h.' : 'Ouverte, mais personne n\'y travaille encore.')) + '</div>'
       + '<button class="pri" data-a="toggleComp" style="min-height:46px">' + (c.paused ? 'Rouvrir l\'entreprise' : 'Mettre l\'entreprise en pause') + '</button>'
       + (BRIDGE_MAP[c.id] ? '<div style="font-size:12px;' + (S.bridge && S.bridge.state === 'ok' && c.bridgeName ? 'color:#166534">🔗 Relié : ce bouton écrit le vrai statut de « ' + esc(c.bridgeName) + ' » dans ton vault.' : 'color:#92400E">⚠ Simulation : connecte ton PC (centre d\'appels) pour agir sur le vrai projet.') + '</div>' : '')
+      + (function () {
+          if (!(S.bridge && S.bridge.state === 'ok' && c.bridgeName)) return '';
+          const p = (S.proc || []).find((x) => x.id === c.id);
+          let ctrl;
+          if (p && p.kind === 'service') {
+            const dot = p.running ? '<span style="color:#16A34A;font-weight:700">● en marche</span>' : '<span style="color:#94A3B8;font-weight:700">● arrêté</span>';
+            ctrl = '<div style="font-size:12px">Service local (port ' + p.port + ') : ' + dot + (p.beta ? ' <span style="color:#92400E">beta</span>' : '') + (p.cwd_ok === false ? ' <span style="color:#DC2626">· dossier introuvable</span>' : '') + '</div>'
+              + '<div class="row">' + (p.running
+                  ? '<button data-a="procStop" style="background:#FEE2E2;border-color:#FCA5A5;color:#991B1B;min-height:40px">■ Arrêter</button><button data-a="openSite" style="min-height:40px">Ouvrir</button>'
+                  : '<button class="pri" data-a="procStart" style="min-height:40px">▶ Démarrer</button>') + '</div>';
+          } else if (p && p.kind === 'web') {
+            ctrl = '<div style="font-size:12px">En ligne sur Vercel — rien à lancer en local.</div><button data-a="openSite" style="background:#DBEAFE;border-color:#93C5FD;color:#1E3A8A;min-height:40px">🌐 Ouvrir le site</button>';
+          } else {
+            ctrl = '<div style="font-size:12px;color:#64748B">Pas de service à lancer pour ce projet (bibliothèque, conception ou outil).</div>';
+          }
+          const det = c.detail;
+          const detHtml = det ? ('<div style="font-size:12px;color:#334155;background:#F8FAFC;border-radius:8px;padding:8px">'
+              + '<div><b>Statut réel :</b> ' + esc(det.statut || '?') + '</div>'
+              + (det.todos && det.todos.length ? ('<div style="margin-top:4px"><b>Prochaines actions :</b><ul style="margin:3px 0 0 16px;padding:0">' + det.todos.slice(0, 5).map((t) => '<li>' + esc(t) + '</li>').join('') + '</ul></div>') : '')
+              + (det.journal && det.journal.length ? ('<div style="margin-top:4px"><b>Journal :</b><ul style="margin:3px 0 0 16px;padding:0">' + det.journal.map((t) => '<li>' + esc(t) + '</li>').join('') + '</ul></div>') : '')
+            + '</div>') : '<button data-a="loadDetail" style="min-height:40px">👁 Voir l\'activité réelle</button>';
+          return '<div style="border:1px solid #CFF0E6;background:#F0FDFA;border-radius:12px;padding:10px;margin-top:6px;display:flex;flex-direction:column;gap:8px">'
+            + '<div style="font-size:11px;font-weight:800;color:#0F766E;text-transform:uppercase;letter-spacing:.04em">🔗 Pilotage réel du projet</div>'
+            + ctrl + detHtml
+            + '<div style="font-size:12px"><b>Donner une tâche</b> — écrite dans la note du projet :</div>'
+            + '<div class="row"><input id="taskp" placeholder="Ex : corriger la page Studio" style="flex:1;min-height:38px;padding:6px 8px;border:1px solid #CBD5E1;border-radius:8px"><button class="pri" data-a="giveTask" style="min-height:40px">Envoyer</button></div>'
+            + '</div>';
+        })()
       + (c.callcenter ? '<button data-a="openCall" style="min-height:40px;background:#DCFCE7;border-color:#86EFAC;color:#166534;font-weight:700">📞 Ouvrir la file des besoins (' + needs().length + ')</button>' : '')
       + '<div style="display:flex;gap:10px;align-items:center;background:#EEF2FF;border:1px solid #C7D2FE;border-radius:12px;padding:10px;margin-top:4px">'
         + '<div style="width:34px;height:34px;border-radius:50%;background:' + c.color + ';flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800">' + esc(prenom[0]) + '</div>'
@@ -985,7 +1043,7 @@ const onAct = (e) => {
   if (k === 'follow') { S.follow = true; syncFollow(); }
   else if (k === 'done') act.done(a, +b.dataset.k);
   else if (k === 'fire') act.fire(c, S.agents.find((q) => q.id === b.dataset.id));
-  else if (['toggleComp', 'hire'].indexOf(k) >= 0) act[k](c);
+  else if (['toggleComp', 'hire', 'procStart', 'procStop', 'openSite', 'giveTask', 'loadDetail'].indexOf(k) >= 0) act[k](c);
   else if (k === 'decOK' || k === 'decNO') act.dec(c, +b.dataset.i, k === 'decOK');
   else if (['cafe', 'task', 'leave'].indexOf(k) >= 0) act[k](a);
   else if (k === 'quickNew') act.quickNew(+b.dataset.i);
@@ -1004,7 +1062,10 @@ const onAct = (e) => {
   if (S.save) S.save();
 };
 panel.addEventListener('click', onAct); $('#idea').addEventListener('click', onAct); $('#call').addEventListener('click', onAct);
-panel.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'tache') { const a = S.agents.find((q) => S.sel && q.id === S.sel.id); act.task(a); render(); } });
+panel.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'tache') { const a = S.agents.find((q) => S.sel && q.id === S.sel.id); act.task(a); render(); }
+  if (e.key === 'Enter' && e.target.id === 'taskp') { const c = S.comps.find((q) => S.sel && q.id === S.sel.id); if (c) { act.giveTask(c); } }
+});
 document.querySelectorAll('[data-sp]').forEach((b) => b.addEventListener('click', () => { S.speed = +b.dataset.sp; document.querySelectorAll('[data-sp]').forEach((x) => x.classList.toggle('on', x === b)); }));
 $('#bAgent').onclick = () => { S.sel = { kind: 'newAgent' }; S.fErr = ''; showPanel(); render(); };
 $('#bComp').onclick = () => { S.sel = { kind: 'newComp' }; S.fErr = ''; showPanel(); render(); };

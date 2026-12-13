@@ -1,14 +1,25 @@
 """Pont local entre la Ville 3D des agents (sur claude.ai) et ce PC.
 Lance :  python ville_bridge.py
 Puis, dans la ville, bouton « Se connecter au PC ».
-- GET  /health            -> { ok: true }
-- GET  /projects          -> [ { name, statut, one } ]  (lus depuis SecondBrain)
-- GET  /status?id=CALL_ID -> statut d'un appel Bland
-- POST /call  { number, task, first, go }  -> simulation, ou vrai appel si go=true
-- POST /project/status { name, statut }     -> ecrit le vrai statut du projet dans le vault
-N'ecoute que sur 127.0.0.1 (ta machine uniquement). La cle Bland reste dans .env, jamais exposee.
+
+Lecture :
+- GET  /health                 -> { ok: true }
+- GET  /projects               -> [ { name, statut, one } ]      (vault SecondBrain)
+- GET  /project/detail?name=   -> { statut, one, chemin, todos[], journal[] }
+- GET  /proc                   -> état de chaque projet pilotable (service / web / aucun)
+- GET  /status?id=CALL_ID      -> statut d'un appel Bland
+
+Écriture (toujours réversible, liste blanche) :
+- POST /project/status { name, statut }  -> écrit le statut du projet dans le vault
+- POST /project/task   { name, task }    -> ajoute une tâche « à faire » dans la note du projet
+- POST /proc           { id, action }    -> démarre / arrête un service local connu (liste blanche)
+- POST /call           { number, task, first, go } -> appel Bland (go=true = vrai appel)
+
+N'écoute QUE sur 127.0.0.1 (ta machine). Aucune commande n'est reçue de la page : la page envoie
+seulement un identifiant de projet ; le pont le fait correspondre à une commande FIXE de la liste
+blanche ci-dessous. La clé Bland reste dans .env, jamais exposée.
 """
-import json, re, subprocess, sys
+import json, re, socket, subprocess, sys
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,11 +27,27 @@ from urllib.parse import urlparse, parse_qs
 
 HERE = Path(__file__).resolve().parent
 CALL = HERE / "call.py"
-VAULT = Path.home() / "SecondBrain" / "01 - Projets"
+HOME = Path.home()
+VAULT = HOME / "SecondBrain" / "01 - Projets"
 PORT = 8777
 ALLOW_ORIGINS = ("https://claude.ai", "https://www.claude.ai")
-# Statuts autorises a l'ecriture (liste blanche : aucune autre valeur n'est ecrite dans le vault)
+IS_WIN = sys.platform.startswith("win")
+
+# Statuts autorises a l'ecriture (liste blanche)
 ALLOWED_STATUTS = ("actif", "en pause", "en reflexion", "termine", "archive")
+
+# Services/sites connus, par identifiant de la ville. AUCUNE commande ne vient de la page :
+# la page envoie seulement l'id, le pont lit la commande FIXE ici.
+#   kind "service" : app locale qu'on peut demarrer/arreter (cmd fixe + port verifiable)
+#   kind "web"     : deja en ligne (Vercel) -> on l'ouvre, rien a lancer en local
+PROC = {
+    "tiktok": {"kind": "service", "cwd": str(HOME / "Videos" / "tiktok_webapp"), "cmd": "python main.py", "port": 8000, "label": "TikTok AutoPoster"},
+    "book":   {"kind": "service", "cwd": str(HOME / "bookautomator"), "cmd": "npm run dev", "port": 3001, "label": "bookautomator"},
+    "nova":   {"kind": "service", "cwd": str(HOME / "wabot"), "cmd": "python panel.py", "port": 8080, "label": "NOVA (panneau) — démarrage parfois instable", "beta": True},
+    "prepa":  {"kind": "web", "url": "https://prepa-cm.vercel.app", "label": "Prépa CM"},
+    "parle":  {"kind": "web", "url": "https://parle-web-beta.vercel.app", "label": "Parlé"},
+    "skills": {"kind": "web", "url": "https://skillshub-gamma.vercel.app", "label": "Skills Hub"},
+}
 
 
 def read_projects():
@@ -40,8 +67,8 @@ def read_projects():
 
 
 def find_note(name):
-    """Retourne le fichier .md dont le nom (stem) correspond exactement, sans jamais
-    construire un chemin a partir de l'entree : on ne balaye que les notes du vault."""
+    """Fichier .md dont le stem correspond exactement : on ne construit jamais un chemin
+    depuis l'entree, on ne balaye que les notes du vault."""
     if not name or not VAULT.exists():
         return None
     want = str(name).strip().lower()
@@ -49,6 +76,19 @@ def find_note(name):
         if f.stem.lower() == want:
             return f
     return None
+
+
+def project_detail(name):
+    f = find_note(name)
+    if not f:
+        return {"ok": False, "error": "projet introuvable : " + str(name)}
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    g = lambda pat: (re.search(pat, txt, re.M).group(1).strip() if re.search(pat, txt, re.M) else "")
+    todos = re.findall(r"^- \[ \] (.+)$", txt, re.M)[:8]
+    journal = re.findall(r"^- (20\d\d-\d\d-\d\d.*)$", txt, re.M)[-4:]
+    return {"ok": True, "name": f.stem, "statut": g(r"^statut:\s*(.+)$"),
+            "one": g(r"^> En une phrase[^:]*:\s*(.+)$"), "chemin": g(r"^chemin:\s*'?([^'\n]+)'?$"),
+            "todos": todos, "journal": journal}
 
 
 def write_status(name, statut):
@@ -64,15 +104,116 @@ def write_status(name, statut):
     if m:
         new = txt[:m.start()] + "statut: " + statut + txt[m.end():]
     elif txt.startswith("---"):
-        # insere la ligne statut dans le front matter YAML existant
         new = re.sub(r"^---\n", "---\nstatut: " + statut + "\n", txt, count=1)
     else:
         new = "statut: " + statut + "\n" + txt
-    # journal : trace horodatee depuis la ville
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     new = new.rstrip() + "\n\n> " + stamp + " — statut change depuis la Ville des agents : " + old + " -> " + statut + "\n"
     f.write_text(new, encoding="utf-8")
     return {"ok": True, "name": f.stem, "old": old, "statut": statut}
+
+
+def write_task(name, task):
+    task = re.sub(r"\s+", " ", str(task or "")).strip()
+    if not task:
+        return {"ok": False, "error": "tache vide"}
+    if len(task) > 300:
+        task = task[:300]
+    f = find_note(name)
+    if not f:
+        return {"ok": False, "error": "projet introuvable : " + str(name)}
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    line = "- [ ] " + task + "  _(ajouté depuis la Ville le " + stamp + ")_"
+    m = re.search(r"^##+\s*Prochaines actions\s*$", txt, re.M)
+    if m:
+        # insere juste apres le titre de la section
+        i = txt.index("\n", m.end()) + 1 if "\n" in txt[m.end():] else len(txt)
+        new = txt[:i] + line + "\n" + txt[i:]
+    else:
+        new = txt.rstrip() + "\n\n## Prochaines actions\n" + line + "\n"
+    f.write_text(new, encoding="utf-8")
+    return {"ok": True, "name": f.stem, "task": task}
+
+
+def port_open(p):
+    if not p:
+        return False
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.35)
+    try:
+        s.connect(("127.0.0.1", int(p)))
+        return True
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def proc_list():
+    out = []
+    for pid, p in PROC.items():
+        row = {"id": pid, "kind": p["kind"], "label": p.get("label", pid), "beta": bool(p.get("beta"))}
+        if p["kind"] == "service":
+            row["port"] = p["port"]
+            row["running"] = port_open(p["port"])
+            row["cwd_ok"] = Path(p["cwd"]).exists()
+        else:
+            row["url"] = p.get("url", "")
+        out.append(row)
+    return {"ok": True, "procs": out}
+
+
+def pids_on_port(p):
+    try:
+        r = subprocess.run("netstat -ano -p tcp" if IS_WIN else "lsof -ti tcp:%d" % int(p),
+                           shell=True, capture_output=True, text=True, timeout=15)
+    except Exception:
+        return []
+    pids = set()
+    if IS_WIN:
+        for ln in r.stdout.splitlines():
+            if (":" + str(p)) in ln and "LISTENING" in ln:
+                parts = ln.split()
+                if parts and parts[-1].isdigit():
+                    pids.add(parts[-1])
+    else:
+        pids = {x for x in r.stdout.split() if x.isdigit()}
+    return list(pids)
+
+
+def proc_action(pid, action):
+    p = PROC.get(pid)
+    if not p or p["kind"] != "service":
+        return {"ok": False, "error": "service inconnu ou non lancable : " + str(pid)}
+    if action == "start":
+        if not Path(p["cwd"]).exists():
+            return {"ok": False, "error": "dossier introuvable : " + p["cwd"]}
+        if port_open(p["port"]):
+            return {"ok": True, "already": True, "running": True, "msg": "déjà démarré"}
+        try:
+            flags = 0
+            if IS_WIN:
+                flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen(p["cmd"], cwd=p["cwd"], shell=True, creationflags=flags,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             close_fds=not IS_WIN)
+            return {"ok": True, "started": True, "running": False, "msg": "lancé, patiente quelques secondes"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    if action == "stop":
+        killed = []
+        for k in pids_on_port(p["port"]):
+            try:
+                if IS_WIN:
+                    subprocess.run("taskkill /F /T /PID " + k, shell=True, capture_output=True, timeout=15)
+                else:
+                    subprocess.run("kill -9 " + k, shell=True, capture_output=True, timeout=15)
+                killed.append(k)
+            except Exception:
+                pass
+        return {"ok": True, "stopped": True, "running": port_open(p["port"]), "killed": killed}
+    return {"ok": False, "error": "action inconnue : " + str(action)}
 
 
 def run_call(number, task, first, go):
@@ -125,13 +266,17 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        q = parse_qs(u.query)
         if u.path == "/health":
             self._send(200, {"ok": True, "name": "ville-bridge", "projects_dir": str(VAULT)})
         elif u.path == "/projects":
             self._send(200, {"ok": True, "projects": read_projects()})
+        elif u.path == "/project/detail":
+            self._send(200, project_detail((q.get("name") or [""])[0]))
+        elif u.path == "/proc":
+            self._send(200, proc_list())
         elif u.path == "/status":
-            cid = (parse_qs(u.query).get("id") or [""])[0]
-            self._send(200, run_status(cid))
+            self._send(200, run_status((q.get("id") or [""])[0]))
         else:
             self._send(404, {"ok": False, "error": "route inconnue"})
 
@@ -144,12 +289,15 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        d = self._body()
         if u.path == "/call":
-            data = self._body()
-            self._send(200, run_call(data.get("number"), data.get("task"), data.get("first"), bool(data.get("go"))))
+            self._send(200, run_call(d.get("number"), d.get("task"), d.get("first"), bool(d.get("go"))))
         elif u.path == "/project/status":
-            data = self._body()
-            self._send(200, write_status(data.get("name"), data.get("statut")))
+            self._send(200, write_status(d.get("name"), d.get("statut")))
+        elif u.path == "/project/task":
+            self._send(200, write_task(d.get("name"), d.get("task")))
+        elif u.path == "/proc":
+            self._send(200, proc_action(d.get("id"), d.get("action")))
         else:
             self._send(404, {"ok": False, "error": "route inconnue"})
 
@@ -160,4 +308,5 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"Pont de la ville sur http://127.0.0.1:{PORT}  (Ctrl+C pour arreter)")
     print(f"Projets lus/ecrits dans : {VAULT}")
+    print(f"Services pilotables : {', '.join(k for k, v in PROC.items() if v['kind'] == 'service')}")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
