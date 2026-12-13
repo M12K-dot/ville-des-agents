@@ -249,7 +249,7 @@ const BRIDGE_MAP = { tiktok: 'tiktok autoposter', book: 'bookautomator', nova: '
 const norm = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
 const applyBridge = (projects) => {
   let n = 0;
-  S.comps.forEach((c) => { const frag = BRIDGE_MAP[c.id]; if (!frag) return; const p = projects.find((x) => norm(x.name).indexOf(norm(frag)) >= 0); if (p) { c.paused = norm(p.statut) !== 'actif'; if (p.one) c.bridgeOne = p.one; n++; } });
+  S.comps.forEach((c) => { const frag = BRIDGE_MAP[c.id]; if (!frag) return; const p = projects.find((x) => norm(x.name).indexOf(norm(frag)) >= 0); if (p) { c.paused = norm(p.statut) !== 'actif'; if (p.one) c.bridgeOne = p.one; c.bridgeName = p.name; n++; } });
   return n;
 };
 // Besoins remontés au centre d'appels, triés par gravité (3 = t'appeler tout de suite)
@@ -734,7 +734,21 @@ const act = {
   task: (a) => { const i = $('#tache'); const v = i && i.value.trim(); if (!v) return; a.tasks.push(v); log('Tu as confié à ' + a.name + ' : « ' + v + ' ».'); },
   done: (a, k) => { a.tasks.splice(k, 1); },
   leave: (a) => { const k = 'leave:' + a.id; if (S.confirm !== k) { S.confirm = k; return; } S.confirm = null; a.leaving = true; a.job = null; log(a.name + ' fait ses valises et quitte la ville.'); },
-  toggleComp: (c) => { c.paused = !c.paused; log(c.name + (c.paused ? ' est mise en pause : volets fermés.' : ' rouvre ses portes.')); },
+  toggleComp: (c) => {
+    c.paused = !c.paused;
+    const stat = c.paused ? 'en pause' : 'actif';
+    log(c.name + (c.paused ? ' est mise en pause : volets fermés.' : ' rouvre ses portes.'));
+    // Écriture réelle : si le pont PC est connecté et que l'entreprise correspond à un vrai projet,
+    // on met à jour son statut dans le vault SecondBrain. Sinon, c'est une simulation locale.
+    if (S.bridge && S.bridge.state === 'ok' && c.bridgeName) {
+      log('↪ Écriture du vrai statut « ' + stat + ' » dans ton projet « ' + c.bridgeName + '»…');
+      fetch(BRIDGE_URL + '/project/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: c.bridgeName, statut: stat }) })
+        .then((r) => r.json()).then((d) => { log(d.ok ? '✅ Projet « ' + d.name + ' » : statut réel mis à jour (' + d.old + ' → ' + d.statut + ').' : '⚠ Écriture refusée : ' + (d.error || 'voir le PC')); if (S.save) S.save(); render(); })
+        .catch((e) => { log('⚠ Statut non écrit (pont PC ?) : ' + (e.message || e)); render(); });
+    } else if (c.bridgeName === undefined && BRIDGE_MAP[c.id]) {
+      log('ℹ Changement local seulement. Clique « Se connecter au PC » (centre d\'appels) pour agir sur le vrai projet.');
+    }
+  },
   dec: (c, i, ok) => { const d = c.dec[i]; if (!d) return; d.status = ok ? 'ok' : 'no'; const pr = c.ceo.n.split(' ')[0]; log('Décision chez ' + c.name + ' : tu as ' + (ok ? 'validé' : 'refusé') + ' « ' + d.t + ' ». ' + pr + ' applique.'); },
   resetAll: () => { if (S.confirm !== 'reset') { S.confirm = 'reset'; return; } try { localStorage.removeItem('ville_save_v1'); localStorage.removeItem('ville_phone'); } catch (x) {} location.reload(); },
   answerCall: () => { S.callAck = needs().filter((n) => n.g === 3).length; S.sel = { kind: 'callcenter' }; log('Tu as répondu au centre d\'appels : il te présente les besoins à trancher.'); },
@@ -827,6 +841,7 @@ const render = () => {
     h = '<div class="k">Entreprise · ' + esc(c.sector) + '</div><h2>' + esc(c.name) + '</h2>'
       + '<div style="font-size:13px;color:#4B5568">' + (c.paused ? 'En pause : volets fermés, les employés se détendent.' : (staff.length ? 'Ouverte : l\'équipe y travaille de 9 h à 17 h.' : 'Ouverte, mais personne n\'y travaille encore.')) + '</div>'
       + '<button class="pri" data-a="toggleComp" style="min-height:46px">' + (c.paused ? 'Rouvrir l\'entreprise' : 'Mettre l\'entreprise en pause') + '</button>'
+      + (BRIDGE_MAP[c.id] ? '<div style="font-size:12px;' + (S.bridge && S.bridge.state === 'ok' && c.bridgeName ? 'color:#166534">🔗 Relié : ce bouton écrit le vrai statut de « ' + esc(c.bridgeName) + ' » dans ton vault.' : 'color:#92400E">⚠ Simulation : connecte ton PC (centre d\'appels) pour agir sur le vrai projet.') + '</div>' : '')
       + (c.callcenter ? '<button data-a="openCall" style="min-height:40px;background:#DCFCE7;border-color:#86EFAC;color:#166534;font-weight:700">📞 Ouvrir la file des besoins (' + needs().length + ')</button>' : '')
       + '<div style="display:flex;gap:10px;align-items:center;background:#EEF2FF;border:1px solid #C7D2FE;border-radius:12px;padding:10px;margin-top:4px">'
         + '<div style="width:34px;height:34px;border-radius:50%;background:' + c.color + ';flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800">' + esc(prenom[0]) + '</div>'
